@@ -134,7 +134,9 @@ class ChristmasTreeApp {
     this.bindKeyboard();
     this.bindFullscreenSync();
     this.restartThemeAutoCycle();
-    this.musicPlayer.enableAutoPlayLoop();
+    this.musicPlayer.enableAutoPlayLoop(() => {
+      this.hud.showToast('轻触屏幕任意位置，开启圣诞八音盒旋律');
+    });
     void this.reloadPhotos();
     this.animate();
   }
@@ -302,7 +304,7 @@ class ChristmasTreeApp {
   private async handleResetPhotos(): Promise<void> {
     await this.photoStore.clearUserPhotos();
     await this.reloadPhotos();
-    this.hud.showToast('已恢复默认 8 张冬日插画');
+    this.hud.showToast('已清空本地新增，保留 8 份内置专属回忆');
   }
 
   private async handleUploadAudio(file: File): Promise<void> {

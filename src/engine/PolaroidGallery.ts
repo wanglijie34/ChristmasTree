@@ -237,11 +237,12 @@ export class PolaroidGallery {
 
       if (card.mediaType === 'video' && card.videoUrl) {
         videoEl = document.createElement('video');
+        videoEl.crossOrigin = 'anonymous';
         videoEl.src = card.videoUrl;
         videoEl.loop = true;
         videoEl.muted = true; // 默认静音避免与背景八音盒冲突并确保全平台无阻塞自动循环
         videoEl.playsInline = true;
-        videoEl.preload = 'metadata';
+        videoEl.preload = 'auto';
 
         videoTexture = new THREE.VideoTexture(videoEl);
         videoTexture.colorSpace = THREE.SRGBColorSpace;
@@ -271,6 +272,15 @@ export class PolaroidGallery {
         videoMesh.visible = false;
         videoMesh.userData.cardIndex = i;
         pivot.add(videoMesh);
+
+        // 首帧解码就绪后再切显视频层，避免特写瞬间出现黑帧闪烁
+        const capturedMesh = videoMesh;
+        const capturedIdx = i;
+        videoEl.addEventListener('playing', () => {
+          if (this.focusedIndex === capturedIdx) {
+            capturedMesh.visible = true;
+          }
+        });
       }
 
       const t = count === 1 ? 0.45 : i / (count - 1);
@@ -339,11 +349,12 @@ export class PolaroidGallery {
       if (!item.videoEl || !item.videoMesh) continue;
 
       if (i === this.focusedIndex) {
-        item.videoMesh.visible = true;
         item.videoEl.loop = true;
         item.videoEl.muted = true;
+        if (item.videoEl.readyState >= 2) {
+          item.videoMesh.visible = true;
+        }
         void item.videoEl.play().catch(() => {
-          // 极端环境下若播放被拒，保留静态封面可见
           if (item.videoMesh) item.videoMesh.visible = false;
         });
       } else {

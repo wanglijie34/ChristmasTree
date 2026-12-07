@@ -60,22 +60,91 @@ function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
+const UNLOCK_EVENTS = ['pointerdown', 'click', 'touchend', 'keydown'] as const;
+
 export class MusicBoxPlayer {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private noteInput: AudioNode | null = null;
   private delayNode: DelayNode | null = null;
   private timerId: number | null = null;
   private stepIndex = 0;
   private playing = false;
+  private desiredAutoPlay = false;
 
   // 自定义本地音频通道
   private customAudio: HTMLAudioElement | null = null;
   private customObjectUrl: string | null = null;
   private customTrackName: string | null = null;
   private unlockBound = false;
+  private visibilityBound = false;
+
+  /**
+   * 仅在真正被 W3C 认可的用户激活手势（pointerdown/click/touchend/keydown）内同步解锁 AudioContext，
+   * 且仅在确认音频已成功进入 running 后才解绑监听器，彻底修复真实浏览器无声问题。
+   */
   private readonly handleAutoUnlock = (): void => {
-    this.detachAutoUnlock();
-    void this.startLoopInternal();
+    if (!this.desiredAutoPlay) {
+      this.detachAutoUnlock();
+      return;
+    }
+
+    if (this.customAudio) {
+      const p = this.customAudio.play();
+      if (p && typeof p.then === 'function') {
+        void p
+          .then(() => {
+            this.playing = true;
+            this.detachAutoUnlock();
+          })
+          .catch(() => {
+            // 保留监听器等待下一次有效交互
+          });
+      }
+      return;
+    }
+
+    try {
+      this.ensureSynthContext();
+      if (!this.ctx) return;
+
+      // iOS Safari 必需：在同步手势调用栈内播放 1 采样静音缓冲触发音频硬件激活
+      this.kickSilentBuffer();
+
+      if (this.ctx.state === 'running') {
+        this.beginSynthLoop();
+        this.detachAutoUnlock();
+        return;
+      }
+
+      const resumePromise = this.ctx.resume();
+      if (resumePromise && typeof resumePromise.then === 'function') {
+        void resumePromise
+          .then(() => {
+            if (this.desiredAutoPlay && this.ctx?.state === 'running') {
+              this.beginSynthLoop();
+              this.detachAutoUnlock();
+            }
+          })
+          .catch(() => {
+            // 保留监听器等待下一次有效交互
+          });
+      }
+    } catch {
+      // 保留监听器等待下一次有效交互
+    }
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (document.visibilityState !== 'visible' || !this.desiredAutoPlay) return;
+    if (this.customAudio && this.customAudio.paused) {
+      void this.customAudio.play().catch(() => this.attachAutoUnlock());
+      return;
+    }
+    if (this.ctx && this.ctx.state !== 'running') {
+      this.attachAutoUnlock();
+      void this.ctx.resume().catch(() => {});
+    }
   };
 
   isPlaying(): boolean {
@@ -96,91 +165,155 @@ export class MusicBoxPlayer {
       return false;
     }
     await this.play();
-    return true;
+    return this.playing;
   }
 
   /**
-   * 自动循环播放入口：加载时立即尝试启动；若受浏览器 Autoplay 策略拦截，则在首次任意交互时无感自动解锁播放。
+   * 自动循环播放入口：
+   * 1) 先无条件注册真实用户交互解锁监听器（避免被 suspended 的 resume() 永久挂起阻断注册）；
+   * 2) 立即非阻塞尝试启动；若浏览器放行则立刻出声并移除监听器；
+   * 3) 若浏览器按 Autoplay 策略挂起，则在首次点击/触摸/按键瞬间同步激活循环播放。
    */
-  enableAutoPlayLoop(): void {
-    void this.startLoopInternal().then((started) => {
-      if (!started) {
-        this.attachAutoUnlock();
+  enableAutoPlayLoop(onBlockedByAutoplay?: () => void): void {
+    this.desiredAutoPlay = true;
+    this.attachVisibilityListener();
+    this.attachAutoUnlock();
+
+    if (this.customAudio) {
+      void this.customAudio
+        .play()
+        .then(() => {
+          this.playing = true;
+          this.detachAutoUnlock();
+        })
+        .catch(() => {
+          onBlockedByAutoplay?.();
+        });
+      return;
+    }
+
+    try {
+      this.ensureSynthContext();
+      if (!this.ctx) return;
+
+      if (this.ctx.state === 'running') {
+        this.beginSynthLoop();
+        this.detachAutoUnlock();
+        return;
       }
-    });
+
+      // 非阻塞探测：不 await，防止真实浏览器中 suspended Promise 永不 resolve
+      void this.ctx.resume().catch(() => {});
+      window.setTimeout(() => {
+        if (this.desiredAutoPlay && !this.playing && this.ctx?.state !== 'running') {
+          onBlockedByAutoplay?.();
+        }
+      }, 220);
+    } catch {
+      onBlockedByAutoplay?.();
+    }
   }
 
   private attachAutoUnlock(): void {
     if (this.unlockBound) return;
     this.unlockBound = true;
-    window.addEventListener('pointerdown', this.handleAutoUnlock, { passive: true });
-    window.addEventListener('keydown', this.handleAutoUnlock, { passive: true });
-    window.addEventListener('wheel', this.handleAutoUnlock, { passive: true });
-    window.addEventListener('touchstart', this.handleAutoUnlock, { passive: true });
+    for (const evt of UNLOCK_EVENTS) {
+      window.addEventListener(evt, this.handleAutoUnlock, { capture: true, passive: true });
+    }
   }
 
   private detachAutoUnlock(): void {
     if (!this.unlockBound) return;
     this.unlockBound = false;
-    window.removeEventListener('pointerdown', this.handleAutoUnlock);
-    window.removeEventListener('keydown', this.handleAutoUnlock);
-    window.removeEventListener('wheel', this.handleAutoUnlock);
-    window.removeEventListener('touchstart', this.handleAutoUnlock);
+    for (const evt of UNLOCK_EVENTS) {
+      window.removeEventListener(evt, this.handleAutoUnlock, { capture: true });
+    }
   }
 
-  private async startLoopInternal(): Promise<boolean> {
-    if (this.playing) {
-      if (this.ctx?.state === 'running' || (this.customAudio && !this.customAudio.paused)) {
-        return true;
-      }
+  private attachVisibilityListener(): void {
+    if (this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = true;
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  private detachVisibilityListener(): void {
+    if (!this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = false;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+  }
+
+  private beginSynthLoop(): void {
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    this.playing = true;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
+    this.masterGain.gain.linearRampToValueAtTime(0.52, now + 0.35);
+    if (this.timerId === null) {
+      this.scheduleNextNote();
     }
+  }
+
+  private kickSilentBuffer(): void {
+    if (!this.ctx) return;
+    try {
+      const buffer = this.ctx.createBuffer(1, 1, 22050);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(this.ctx.destination);
+      src.start(0);
+    } catch {
+      // 忽略单次静音激活异常
+    }
+  }
+
+  private isAudioRunning(): boolean {
+    return this.ctx?.state === 'running';
+  }
+
+  async play(): Promise<void> {
+    this.desiredAutoPlay = true;
+    this.attachVisibilityListener();
 
     if (this.customAudio) {
       try {
         await this.customAudio.play();
         this.playing = true;
-        return true;
+        this.detachAutoUnlock();
       } catch {
         this.playing = false;
-        return false;
+        this.attachAutoUnlock();
       }
+      return;
     }
 
     try {
       this.ensureSynthContext();
-      if (this.ctx?.state === 'suspended') {
-        await this.ctx.resume();
+      if (!this.ctx) return;
+      this.kickSilentBuffer();
+
+      if (this.ctx.state === 'running') {
+        this.beginSynthLoop();
+        this.detachAutoUnlock();
+        return;
       }
-      if (!this.ctx || this.ctx.state !== 'running') {
-        this.playing = false;
-        return false;
+
+      this.attachAutoUnlock();
+      await this.ctx.resume();
+      if (this.desiredAutoPlay && this.isAudioRunning()) {
+        this.beginSynthLoop();
+        this.detachAutoUnlock();
       }
-      this.playing = true;
-      if (this.masterGain) {
-        const now = this.ctx.currentTime;
-        this.masterGain.gain.cancelScheduledValues(now);
-        this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
-        this.masterGain.gain.linearRampToValueAtTime(0.36, now + 0.45);
-      }
-      if (this.timerId === null) {
-        this.scheduleNextNote();
-      }
-      return true;
     } catch {
       this.playing = false;
-      return false;
-    }
-  }
-
-  async play(): Promise<void> {
-    const ok = await this.startLoopInternal();
-    if (!ok) {
       this.attachAutoUnlock();
     }
   }
 
   pause(): void {
+    this.desiredAutoPlay = false;
     this.playing = false;
+    this.detachAutoUnlock();
     if (this.timerId !== null) {
       window.clearTimeout(this.timerId);
       this.timerId = null;
@@ -191,13 +324,13 @@ export class MusicBoxPlayer {
     if (this.masterGain && this.ctx) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+      this.masterGain.gain.setValueAtTime(Math.max(0.0001, this.masterGain.gain.value), now);
       this.masterGain.gain.linearRampToValueAtTime(0.0001, now + 0.25);
     }
   }
 
   async loadCustomAudioFile(file: File): Promise<void> {
-    const wasPlaying = this.playing;
+    const shouldPlay = this.playing || this.desiredAutoPlay;
     this.pause();
     this.clearCustomAudio();
 
@@ -205,20 +338,20 @@ export class MusicBoxPlayer {
     this.customTrackName = file.name.replace(/\.[^.]+$/, '').slice(0, 20);
     this.customAudio = new Audio(this.customObjectUrl);
     this.customAudio.loop = true;
-    this.customAudio.volume = 0.65;
+    this.customAudio.volume = 0.72;
 
-    if (wasPlaying) {
+    if (shouldPlay) {
       await this.play();
     }
   }
 
   useBuiltInSynth(): void {
-    const wasPlaying = this.playing;
+    const shouldPlay = this.playing || this.desiredAutoPlay;
     this.pause();
     this.clearCustomAudio();
     this.stepIndex = 0;
-    if (wasPlaying) {
-      void this.play();
+    if (shouldPlay) {
+      this.enableAutoPlayLoop();
     }
   }
 
@@ -237,23 +370,32 @@ export class MusicBoxPlayer {
 
   private ensureSynthContext(): void {
     if (this.ctx) return;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     this.ctx = new AudioCtx();
+
+    // 监听状态变更：一旦被浏览器恢复至 running，立即自动启动八音盒循环并清理监听器
+    this.ctx.onstatechange = () => {
+      if (this.desiredAutoPlay && !this.customAudio && this.ctx?.state === 'running') {
+        this.beginSynthLoop();
+        this.detachAutoUnlock();
+      }
+    };
 
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.value = 0.0001;
 
-    // 柔和低通滤波 + 轻度回声营造空灵八音盒空间感
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = 3400;
+    filter.frequency.value = 3600;
 
     this.delayNode = this.ctx.createDelay(1.0);
     this.delayNode.delayTime.value = 0.28;
     const feedback = this.ctx.createGain();
     feedback.gain.value = 0.24;
     const wetGain = this.ctx.createGain();
-    wetGain.gain.value = 0.22;
+    wetGain.gain.value = 0.24;
 
     this.delayNode.connect(feedback);
     feedback.connect(this.delayNode);
@@ -264,17 +406,14 @@ export class MusicBoxPlayer {
     filter.connect(this.delayNode);
     this.masterGain.connect(this.ctx.destination);
 
-    // 复用到 filter 作为音符统一输入端
-    this.masterGain = Object.assign(this.masterGain, { _input: filter });
+    this.noteInput = filter;
   }
 
   private triggerChime(midi: number, velocity: number, durationSec: number): void {
-    if (!this.ctx || !this.masterGain) return;
-    const target = (this.masterGain as GainNode & { _input?: AudioNode })._input ?? this.masterGain;
+    if (!this.ctx || !this.noteInput) return;
     const now = this.ctx.currentTime;
     const freq = midiToFreq(midi);
 
-    // 基频正弦 + 轻柔高八度泛音模拟金属音梳质感
     const osc1 = this.ctx.createOscillator();
     osc1.type = 'sine';
     osc1.frequency.setValueAtTime(freq, now);
@@ -295,7 +434,7 @@ export class MusicBoxPlayer {
     osc1.connect(env);
     osc2.connect(overtoneGain);
     overtoneGain.connect(env);
-    env.connect(target);
+    env.connect(this.noteInput);
 
     const stopAt = now + Math.max(1.3, durationSec * 2.1);
     osc1.start(now);
@@ -306,16 +445,16 @@ export class MusicBoxPlayer {
 
   private scheduleNextNote(): void {
     if (!this.playing || this.customAudio) return;
-    const beatMs = 465; // 舒缓优雅的冬夜节拍
+    const beatMs = 465;
     const ev = MELODY_SEQUENCE[this.stepIndex];
     this.stepIndex = (this.stepIndex + 1) % MELODY_SEQUENCE.length;
 
     const durSec = (ev.beats * beatMs) / 1000;
     if (ev.midi > 0) {
-      this.triggerChime(ev.midi + 12, 0.42, durSec);
+      this.triggerChime(ev.midi + 12, 0.46, durSec);
     }
     if (ev.bassMidi && ev.bassMidi > 0) {
-      this.triggerChime(ev.bassMidi, 0.22, durSec * 1.6);
+      this.triggerChime(ev.bassMidi, 0.25, durSec * 1.6);
     }
 
     this.timerId = window.setTimeout(() => {
@@ -324,12 +463,15 @@ export class MusicBoxPlayer {
   }
 
   dispose(): void {
-    this.detachAutoUnlock();
+    this.detachVisibilityListener();
     this.pause();
     this.clearCustomAudio();
     if (this.ctx) {
+      this.ctx.onstatechange = null;
       void this.ctx.close();
       this.ctx = null;
+      this.masterGain = null;
+      this.noteInput = null;
     }
   }
 }

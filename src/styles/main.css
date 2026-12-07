@@ -688,6 +688,16 @@ body {
   font-size: 11.5px;
 }
 
+.photo-caption-readonly {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-align: center;
+  padding: 2px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .photo-delete-btn {
   position: absolute;
   top: 11px;

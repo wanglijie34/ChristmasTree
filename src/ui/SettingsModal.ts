@@ -104,19 +104,11 @@ export class SettingsModal {
 
   renderPhotos(cards: PhotoCardData[]): void {
     this.photoGrid.innerHTML = '';
-    const isDefault = cards.every((c) => c.isDefault);
-    this.photoCountBadge.textContent = isDefault
-      ? `默认插画 ${cards.length} 张`
-      : `自定义 ${cards.length} / ${PHOTO_LIMITS.maxCount} 条`;
-
-    if (isDefault) {
-      const note = document.createElement('div');
-      note.className = 'photo-empty-note';
-      note.textContent =
-        '当前正在展示内置 8 张冬日手绘拍立得。点击右上角「上传照片 / 视频」导入后，将自动替换并保存在本地，点击或捏合放大视频卡片时自动循环播放。';
-      this.photoGrid.appendChild(note);
-      return;
-    }
+    const extraCount = cards.filter((c) => !c.isDefault).length;
+    this.photoCountBadge.textContent =
+      extraCount > 0
+        ? `共 ${cards.length} / ${PHOTO_LIMITS.maxCount} 条（含本地新增 ${extraCount} 条）`
+        : `内置 ${cards.length} 份专属回忆`;
 
     for (const card of cards) {
       const wrap = document.createElement('div');
@@ -134,28 +126,37 @@ export class SettingsModal {
         wrap.appendChild(badge);
       }
 
-      const captionInput = document.createElement('input');
-      captionInput.className = 'photo-caption-input';
-      captionInput.type = 'text';
-      captionInput.maxLength = 18;
-      captionInput.value = card.caption;
-      captionInput.placeholder = '拍立得短句';
-      captionInput.addEventListener('change', () => {
-        void this.callbacks.onUpdatePhotoCaption(card.id, captionInput.value);
-      });
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'photo-delete-btn';
-      delBtn.textContent = '✕';
-      delBtn.title = card.mediaType === 'video' ? '删除这段视频' : '删除这张照片';
-      delBtn.addEventListener('click', () => {
-        void this.callbacks.onDeletePhoto(card.id);
-      });
-
       wrap.appendChild(img);
-      wrap.appendChild(captionInput);
-      wrap.appendChild(delBtn);
+
+      if (card.isDefault) {
+        const titleEl = document.createElement('div');
+        titleEl.className = 'photo-caption-readonly';
+        titleEl.textContent = card.caption;
+        wrap.appendChild(titleEl);
+      } else {
+        const captionInput = document.createElement('input');
+        captionInput.className = 'photo-caption-input';
+        captionInput.type = 'text';
+        captionInput.maxLength = 18;
+        captionInput.value = card.caption;
+        captionInput.placeholder = '拍立得短句';
+        captionInput.addEventListener('change', () => {
+          void this.callbacks.onUpdatePhotoCaption(card.id, captionInput.value);
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'photo-delete-btn';
+        delBtn.textContent = '✕';
+        delBtn.title = card.mediaType === 'video' ? '删除这段视频' : '删除这张照片';
+        delBtn.addEventListener('click', () => {
+          void this.callbacks.onDeletePhoto(card.id);
+        });
+
+        wrap.appendChild(captionInput);
+        wrap.appendChild(delBtn);
+      }
+
       this.photoGrid.appendChild(wrap);
     }
   }
