@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Merry Christmas · 3D 粒子手势圣诞树</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;1,500;1,600&family=Great+Vibes&family=Ma+Shan+Zheng&family=ZCOOL+XiaoWei&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="canvas-root" aria-label="3D 粒子圣诞树交互画布"></div>
+
+    <div id="hud-layer" class="hud-layer">
+      <!-- 顶部栏：左侧手势运行态胶囊（关闭时隐藏）+ 右侧倒计时与手势骨骼窗 -->
+      <header class="hud-top">
+        <div class="status-pill hidden" id="status-pill" role="status" aria-live="polite">
+          <span class="status-dot" id="status-dot"></span>
+          <span class="status-text" id="status-text"></span>
+        </div>
+
+        <aside class="hud-right-stack">
+          <div class="countdown-label" id="countdown-label">12.25 还有 -- 天</div>
+
+          <div class="skeleton-card" id="skeleton-card" title="点击开启或关闭手势识别">
+            <canvas id="skeleton-canvas" width="176" height="116"></canvas>
+          </div>
+
+          <ul class="gesture-legend" id="gesture-legend" aria-label="手势操作说明">
+            <li data-gesture="FIST">
+              <span class="gesture-key">握拳</span>
+              <span class="gesture-val">聚合成树</span>
+            </li>
+            <li data-gesture="OPEN_PALM">
+              <span class="gesture-key">张开</span>
+              <span class="gesture-val">炸裂星海</span>
+            </li>
+            <li data-gesture="PINCH">
+              <span class="gesture-key">捏合</span>
+              <span class="gesture-val">放大照片</span>
+            </li>
+            <li data-gesture="MOVE">
+              <span class="gesture-key">手掌移动</span>
+              <span class="gesture-val">旋转视角</span>
+            </li>
+          </ul>
+        </aside>
+      </header>
+
+      <!-- 底部栏：左侧圣诞花字文案 + 右侧磨砂控制胶囊栏 -->
+      <footer class="hud-bottom">
+        <section class="greeting-block">
+          <h1 class="greeting-title">
+            <span class="title-line-1" id="title-line-1">Merry</span>
+            <span class="title-line-2" id="title-line-2">Christmas</span>
+          </h1>
+          <div class="greeting-dedication">
+            <div class="greeting-divider" aria-hidden="true">
+              <span class="divider-line"></span>
+              <span class="divider-star">✦</span>
+            </div>
+            <p class="greeting-blessing" id="greeting-blessing">
+              <span class="blessing-prefix">To</span>
+              <span class="blessing-recipient">王哲轩小朋友</span>
+            </p>
+            <p class="greeting-wish" id="greeting-wish">
+              愿星河与白雪常伴左右，平安喜乐，岁岁无忧
+            </p>
+          </div>
+        </section>
+
+        <nav class="control-dock" aria-label="场景控制栏">
+          <button type="button" class="dock-btn active" id="btn-morph" title="切换圣诞树与星海 (滚轮 / Space)">
+            <span class="btn-icon" aria-hidden="true">✦</span>
+            <span class="btn-label" id="btn-morph-label">圣诞树</span>
+          </button>
+
+          <button type="button" class="dock-btn" id="btn-settings" title="管理自定义照片与祝福语">
+            <span class="btn-icon" aria-hidden="true">❏</span>
+            <span class="btn-label">相册</span>
+          </button>
+
+          <button type="button" class="dock-btn" id="btn-gesture" title="开启或关闭摄像头手势控制 (G)">
+            <span class="btn-icon" aria-hidden="true">✋</span>
+            <span class="btn-label" id="btn-gesture-label">手势</span>
+          </button>
+
+          <button type="button" class="dock-btn" id="btn-clean" title="隐藏界面并一键全屏 (H)">
+            <span class="btn-icon" aria-hidden="true">◎</span>
+            <span class="btn-label">清屏</span>
+          </button>
+        </nav>
+      </footer>
+    </div>
+
+    <!-- 清屏模式恢复按钮 -->
+    <button
+      type="button"
+      id="btn-restore-hud"
+      class="restore-hud-btn hidden"
+      title="退出全屏并恢复界面 (H / Esc)"
+    >
+      退出清屏
+    </button>
+
+    <!-- 轻量提示条 -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <!-- 相册与个性化设置抽屉 -->
+    <div id="settings-backdrop" class="modal-backdrop hidden" aria-hidden="true">
+      <div
+        class="modal-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modal-title"
+      >
+        <div class="modal-header">
+          <div>
+            <h2 id="modal-title">相册与场景定制</h2>
+            <p class="modal-sub">支持上传照片与视频（单条 ≤ 50MB）并持久化于本地，特写放大视频时自动循环播放</p>
+          </div>
+          <button type="button" class="modal-close" id="modal-close" aria-label="关闭设置">
+            ✕
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <!-- 主题选择 -->
+          <section class="modal-section">
+            <h3>粒子色彩主题 <span class="count-badge">自动丝滑循环中</span></h3>
+            <div class="theme-grid" id="modal-theme-grid"></div>
+          </section>
+
+          <!-- 自定义拍立得相册（支持照片与视频） -->
+          <section class="modal-section">
+            <div class="section-row">
+              <h3>拍立得照片 / 视频墙 <span class="count-badge" id="photo-count-badge">默认 8 张</span></h3>
+              <div class="section-actions">
+                <label class="action-pill primary">
+                  <span>＋ 上传照片 / 视频</span>
+                  <input id="photo-file-input" type="file" accept="image/*,video/*" multiple hidden />
+                </label>
+                <button type="button" class="action-pill" id="btn-reset-photos">恢复默认插画</button>
+              </div>
+            </div>
+            <div class="photo-grid" id="modal-photo-grid"></div>
+          </section>
+
+          <!-- 背景音乐 -->
+          <section class="modal-section">
+            <div class="section-row">
+              <h3>背景音乐 <span class="count-badge" id="audio-track-badge">内置水晶八音盒</span></h3>
+              <div class="section-actions">
+                <label class="action-pill">
+                  <span>导入本地音频</span>
+                  <input id="audio-file-input" type="file" accept="audio/*" hidden />
+                </label>
+                <button type="button" class="action-pill" id="btn-reset-audio">用默认八音盒</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
